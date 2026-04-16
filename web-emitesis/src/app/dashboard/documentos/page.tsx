@@ -1,0 +1,589 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { 
+  FileStack, 
+  Search, 
+  GraduationCap, 
+  Building2, 
+  Calendar,
+  ChevronRight,
+  Clock,
+  LayoutGrid,
+  List as ListIcon,
+  Filter,
+  Download,
+  AlertCircle,
+  CheckCircle2,
+  Lock,
+  FileText,
+  FileCheck
+} from "lucide-react";
+import { motion, AnimatePresence } from "framer-motion";
+import { cn } from "@/lib/utils";
+import Link from "next/link";
+import { internshipsService } from "@/services/internships.service";
+import { documentsService } from "@/services/documents.service";
+import { ROLES } from "@/constants/roles";
+import { TwoFactorModal } from "@/components/auth/TwoFactorModal";
+import { DoubleConfirmationModal } from "@/components/shared/DoubleConfirmationModal";
+import { api } from "@/services/auth.service";
+import { Trash2 } from "lucide-react";
+
+export default function DocumentosPage() {
+  const [internships, setInternships] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [filterStatus, setFilterStatus] = useState("Todos");
+  const [userRole, setUserRole] = useState<string>("");
+  const [userDocuments, setUserDocuments] = useState<any[]>([]);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [uploadingId, setUploadingId] = useState<string | null>(null);
+  const [is2faModalOpen, setIs2faModalOpen] = useState(false);
+  const [pendingUpload, setPendingUpload] = useState<{id: string, file: File} | null>(null);
+  const [currentUser, setCurrentUser] = useState<any>(null);
+  const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    loadInternships();
+  }, []);
+
+  const loadInternships = async () => {
+    try {
+      const userStr = localStorage.getItem("user");
+      if (!userStr) return;
+      const user = JSON.parse(userStr);
+      setCurrentUser(user);
+      setUserRole(user.role);
+      
+      let data;
+      if (user.role === ROLES.TUTOR_ACADEMICO || user.role === "TUTOR") {
+        data = await internshipsService.findByTutor(user.id);
+      } else if (user.role === ROLES.ESTUDIANTE) {
+        data = await internshipsService.findByStudent(user.id);
+        if (data.length > 0) {
+          const docs = await documentsService.findByInternship(data[0].id);
+          setUserDocuments(docs);
+        }
+      } else {
+        data = await internshipsService.findAll();
+      }
+      setInternships(data);
+    } catch (error) {
+      console.error("Error loading internships:", error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDownloadTemplate = async (doc: any) => {
+    setDownloadingId(doc.id);
+    try {
+      await documentsService.downloadTemplate(doc.id, doc.name);
+    } catch (error: any) {
+      alert(error.message);
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleUpload = async (docId: string, event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    // Regla de Negocio: Solo PDF
+    if (file.type !== "application/pdf") {
+      alert("Solo se permiten archivos en formato PDF");
+      return;
+    }
+
+    // Regla de Negocio: Máximo 10MB
+    if (file.size > 10 * 1024 * 1024) {
+      alert("El archivo no debe exceder los 10MB");
+      return;
+    }
+
+    setUploadingId(docId);
+    try {
+      // Si el usuario tiene 2FA, abrimos el modal
+      if (currentUser?.isTwoFactorEnabled) {
+          setPendingUpload({ id: docId, file });
+          setIs2faModalOpen(true);
+          setUploadingId(null);
+          return;
+      }
+
+      await documentsService.uploadDocument(docId, file);
+      alert("Documento subido con éxito");
+      loadInternships(); // Recargar para ver el nuevo estado
+    } catch (error: any) {
+      alert(error.message);
+    } finally {
+      setUploadingId(null);
+    }
+  };
+
+  const confirmUploadWith2fa = async (code: string) => {
+    if (!pendingUpload) return;
+    
+    // Configurar el header temporalmente para esta petición
+    // O pasarlo en el body si el backend lo acepta.
+    // Mi guard acepta body.twoFactorCode o x-2fa-code header.
+    // Usaremos un interceptor temporal o simplemente pasamos el código en el body si el service lo soporta.
+    // El uploadDocument usa FormData, así que lo añadiremos ahí.
+    
+    try {
+      await documentsService.uploadDocument(pendingUpload.id, pendingUpload.file, code);
+      alert("Documento subido con éxito con 2FA");
+      setIs2faModalOpen(false);
+      setPendingUpload(null);
+      loadInternships();
+    } catch (error: any) {
+      throw error; // El modal manejará el error
+    }
+  };
+
+  const handleDeleteClick = (id: string) => {
+    setDeletingId(id);
+    setIsConfirmModalOpen(true);
+  };
+
+  const confirmDeleteFile = async () => {
+    if (!deletingId) return;
+    try {
+      if (currentUser?.isTwoFactorEnabled) {
+          setPendingAction(() => async (code: string) => {
+              await documentsService.deleteDocumentFile(deletingId, code);
+          });
+          setIsConfirmModalOpen(false);
+          setIs2faModalOpen(true);
+          return;
+      }
+      await documentsService.deleteDocumentFile(deletingId);
+      alert("Archivo eliminado con éxito");
+      loadInternships();
+    } catch (error: any) {
+      alert(error.message);
+    }
+  };
+
+  const handle2faConfirmAction = async (code: string) => {
+      if (!pendingAction) return;
+      try {
+          const action = (pendingAction as any)();
+          await action(code);
+          alert("Acción completada con éxito");
+          setIs2faModalOpen(false);
+          setPendingAction(null);
+          loadInternships();
+      } catch (error) {
+          throw error;
+      }
+  };
+
+  const [pendingAction, setPendingAction] = useState<(() => (code: string) => Promise<void>) | null>(null);
+
+  const filteredInternships = internships.filter(item => {
+    const matchesSearch = 
+      item.student.fullName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      item.company.name.toLowerCase().includes(searchTerm.toLowerCase());
+    
+    if (filterStatus === "Todos") return matchesSearch;
+    return matchesSearch && item.status === filterStatus;
+  });
+
+  const getStatusColor = (status: string) => {
+    switch (status) {
+      case 'PENDIENTE': return 'bg-slate-100 text-slate-500';
+      case 'EN_REVISION_TUTOR': return 'bg-blue-100 text-blue-700';
+      case 'APROBADO_TUTOR': 
+      case 'APROBADO_DEFINITIVO': return 'bg-emerald-100 text-emerald-700';
+      case 'RECHAZADO_TUTOR':
+      case 'RECHAZADO_COORDINADOR': return 'bg-red-100 text-red-700';
+      case 'INCUMPLIDO': return 'bg-rose-100 text-rose-700';
+      default: return 'bg-slate-100 text-slate-500';
+    }
+  };
+
+  const getStatusLabel = (status: string) => {
+    if (status === 'EN_REVISION_TUTOR') return 'En revisión por tutor';
+    if (status === 'APROBADO_TUTOR') return 'Aprobado por tutor';
+    return status.replace(/_/g, ' ');
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] pb-20">
+      {/* Header Section */}
+      <div className="bg-white border-b border-white/10 shadow-sm sticky top-0 z-30">
+        <div className="max-w-[1600px] mx-auto px-6 h-24 flex items-center justify-between">
+          <div className="flex items-center gap-5">
+            <div className="w-14 h-14 bg-[#003366] rounded-2xl flex items-center justify-center shadow-lg shadow-blue-900/10">
+              <FileStack className="text-[#C5A059] w-7 h-7" />
+            </div>
+            <div>
+              <h1 className="text-2xl font-black text-[#003366] tracking-tight">Gestión de Documentos</h1>
+              <p className="text-sm text-slate-500 font-medium">Configuración de plazos y seguimiento de expedientes</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4">
+             <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+                <button 
+                  onClick={() => setViewMode('grid')}
+                  className={cn(
+                    "p-2.5 rounded-lg transition-all",
+                    viewMode === 'grid' ? "bg-white shadow-sm text-[#003366]" : "text-slate-400 hover:text-slate-600"
+                  )}
+                >
+                  <LayoutGrid className="w-5 h-5" />
+                </button>
+                <button 
+                  onClick={() => setViewMode('list')}
+                  className={cn(
+                    "p-2.5 rounded-lg transition-all",
+                    viewMode === 'list' ? "bg-white shadow-sm text-[#003366]" : "text-slate-400 hover:text-slate-600"
+                  )}
+                >
+                  <ListIcon className="w-5 h-5" />
+                </button>
+             </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="max-w-[1600px] mx-auto px-6 mt-8">
+        {/* Search and Filters */}
+        {userRole !== 'ESTUDIANTE' && (
+          <div className="flex flex-col md:flex-row gap-4 mb-8">
+            <div className="relative flex-1">
+              <Search className="absolute left-5 top-1/2 -translate-y-1/2 text-slate-400 w-5 h-5" />
+              <input 
+                type="text" 
+                placeholder="Buscar por estudiante o empresa..." 
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full pl-14 pr-6 py-4 bg-white border border-slate-200 rounded-2xl shadow-sm focus:ring-2 focus:ring-[#003366]/10 focus:border-[#003366] transition-all outline-none font-medium text-slate-700"
+              />
+            </div>
+            
+            <div className="flex gap-4">
+              <div className="relative">
+                <Filter className="absolute left-5 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                <select 
+                  value={filterStatus}
+                  onChange={(e) => setFilterStatus(e.target.value)}
+                  className="pl-12 pr-10 py-4 bg-white border border-slate-200 rounded-2xl shadow-sm focus:ring-2 focus:ring-[#003366]/10 outline-none appearance-none font-semibold text-slate-600 cursor-pointer"
+                >
+                  <option>Todos</option>
+                  <option>En Proceso</option>
+                  <option>Activo</option>
+                  <option>Finalizado</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="flex flex-col items-center justify-center h-96 gap-4">
+            <div className="w-12 h-12 border-4 border-slate-200 border-t-[#003366] rounded-full animate-spin" />
+            <p className="text-slate-500 font-bold animate-pulse">Cargando expedientes...</p>
+          </div>
+        ) : userRole === 'ESTUDIANTE' ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {userDocuments.map((doc, idx) => {
+              const now = new Date();
+              const isCertSlot = Boolean(doc.isCertificateSlot);
+              const isOptional = doc.isRequired === false;
+              const isLocked = !doc.startDate || now < new Date(doc.startDate);
+              const isExpired = doc.dueDate && now > new Date(doc.dueDate);
+              const isApproved = doc.status === 'APROBADO_DEFINITIVO';
+              const isUnderReview = doc.status === 'EN_REVISION_TUTOR' || doc.status === 'APROBADO_TUTOR';
+              
+              return (
+                <motion.div
+                  key={doc.id}
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ delay: idx * 0.05 }}
+                  className={cn(
+                    "bg-white rounded-[2.5rem] p-8 border border-slate-200 shadow-sm transition-all relative overflow-hidden group",
+                    isLocked ? "bg-slate-50 opacity-80" : "hover:shadow-xl hover:shadow-[#003366]/5"
+                  )}
+                >
+                  <div className="flex items-start justify-between mb-6">
+                    <div className={cn(
+                      "w-14 h-14 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-110 shadow-inner",
+                      isApproved ? "bg-emerald-50 text-emerald-600" : 
+                      isLocked ? "bg-slate-100 text-slate-400" : "bg-blue-50 text-blue-600"
+                    )}>
+                      {isApproved ? <CheckCircle2 className="w-7 h-7" /> : 
+                       isLocked ? <Lock className="w-7 h-7" /> : <FileText className="w-7 h-7" />}
+                    </div>
+                    <div className={cn(
+                       "px-4 py-1.5 rounded-full text-[10px] font-black uppercase tracking-widest shadow-sm",
+                       getStatusColor(doc.status)
+                    )}>
+                      {getStatusLabel(doc.status)}
+                    </div>
+                  </div>
+
+                  <h3 className="text-lg font-black text-[#003366] mb-2 leading-tight group-hover:text-[#C5A059] transition-colors line-clamp-2 min-h-[3rem]">{doc.name}</h3>
+                  <div className="flex flex-wrap gap-2 mb-3">
+                    {isCertSlot && (
+                      <span className="text-[9px] font-black uppercase tracking-widest px-2 py-1 rounded-full bg-violet-100 text-violet-800 border border-violet-200">
+                        Certificado (sistema)
+                      </span>
+                    )}
+                    {isOptional && !isCertSlot && (
+                      <span className="text-[9px] font-black uppercase tracking-widest px-2 py-1 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                        Opcional
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-2 mb-8">
+                    <div className="flex items-center gap-2 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                      <Calendar className="w-3.5 h-3.5" />
+                      Desde: <span className="text-slate-600 font-black">{doc.startDate ? new Date(doc.startDate).toLocaleDateString() : 'Por definir'}</span>
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                      <Clock className="w-3.5 h-3.5" />
+                      Límite: <span className={cn("font-black", isExpired ? "text-red-500" : "text-slate-600")}>
+                        {doc.dueDate ? new Date(doc.dueDate).toLocaleDateString() : 'Por definir'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {isCertSlot ? (
+                    <p className="text-[11px] text-slate-500 font-semibold leading-relaxed mb-2">
+                      Este documento se completa automáticamente cuando culminas la práctica y se emite el certificado.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-3">
+                      {!isApproved && (
+                        <button
+                          onClick={() => handleDownloadTemplate(doc)}
+                          disabled={isLocked || downloadingId === doc.id}
+                          className={cn(
+                            "py-4 rounded-2xl flex items-center justify-center gap-2 text-[9px] font-black uppercase tracking-widest transition-all active:scale-[0.98]",
+                            isLocked 
+                              ? "bg-slate-100 text-slate-400 cursor-not-allowed" 
+                              : "bg-slate-100 text-[#003366] hover:bg-slate-200"
+                          )}
+                        >
+                          {downloadingId === doc.id ? (
+                            <div className="w-3 h-3 border-2 border-[#003366]/30 border-t-[#003366] rounded-full animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
+                          Formato
+                        </button>
+                      )}
+
+                      {!isApproved && (
+                        <div className="relative">
+                          <input
+                            type="file"
+                            accept=".pdf"
+                            onChange={(e) => handleUpload(doc.id, e)}
+                            disabled={isLocked || isExpired || isUnderReview || uploadingId === doc.id}
+                            className="absolute inset-0 opacity-0 cursor-pointer disabled:cursor-not-allowed"
+                          />
+                          <button
+                            disabled={isLocked || isExpired || isUnderReview || uploadingId === doc.id}
+                            className={cn(
+                              "w-full py-4 rounded-2xl flex items-center justify-center gap-2 text-[9px] font-black uppercase tracking-widest transition-all active:scale-[0.98] shadow-lg shadow-blue-900/10",
+                              isLocked || isExpired || isUnderReview
+                                ? "bg-slate-200 text-slate-400 cursor-not-allowed shadow-none" 
+                                : "bg-[#003366] text-white hover:bg-[#003366]/90"
+                            )}
+                          >
+                            {uploadingId === doc.id ? (
+                              <div className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                            ) : (
+                              <FileCheck className="w-3.5 h-3.5" />
+                            )}
+                            Subir PDF
+                          </button>
+                        </div>
+                      )}
+
+                      {!isApproved && doc.filePath && (
+                        <button
+                          onClick={() => handleDeleteClick(doc.id)}
+                          disabled={isExpired || isUnderReview}
+                          className="col-span-2 py-4 rounded-2xl flex items-center justify-center gap-2 text-[9px] font-black uppercase tracking-widest bg-rose-50 text-rose-600 hover:bg-rose-100 transition-all active:scale-[0.98] border border-rose-100"
+                        >
+                           <Trash2 className="w-3.5 h-3.5" />
+                           Eliminar Archivo
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {isLocked && doc.startDate && (
+                    <div className="mt-4 p-4 bg-orange-50 rounded-xl flex gap-3">
+                      <AlertCircle className="w-4 h-4 text-orange-500 flex-shrink-0 mt-0.5" />
+                      <p className="text-[10px] text-orange-700 font-bold leading-relaxed uppercase">
+                        El formato estará habilitado el {new Date(doc.startDate).toLocaleDateString()}
+                      </p>
+                    </div>
+                  )}
+                </motion.div>
+              );
+            })}
+          </div>
+        ) : filteredInternships.length > 0 ? (
+          viewMode === 'grid' ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              <AnimatePresence mode='popLayout'>
+                {filteredInternships.map((item, idx) => (
+                  <motion.div
+                    key={item.id}
+                    initial={{ opacity: 0, y: 20 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: idx * 0.05 }}
+                  >
+                    <Link 
+                      href={`/dashboard/documentos/${item.id}`}
+                      className="group bg-white rounded-[2rem] p-6 border border-slate-200 shadow-sm hover:shadow-xl hover:shadow-blue-900/5 transition-all hover:-translate-y-1 block relative overflow-hidden"
+                    >
+                      <div className="absolute top-0 right-0 p-6">
+                        <div className={cn(
+                          "px-4 py-1.5 rounded-full text-[10px] font-black uppercase tracking-widest",
+                          item.status === 'Activo' ? "bg-emerald-100 text-emerald-700" : "bg-orange-100 text-orange-700"
+                        )}>
+                          {item.status}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col h-full">
+                        <div className="w-14 h-14 bg-slate-50 rounded-2xl flex items-center justify-center mb-6 group-hover:bg-[#003366] transition-colors">
+                          <GraduationCap className="text-[#003366] group-hover:text-white transition-colors w-7 h-7" />
+                        </div>
+
+                        <h3 className="text-lg font-black text-[#003366] mb-1 line-clamp-1">{item.student.fullName}</h3>
+                        <p className="text-slate-500 text-sm font-medium mb-6 flex items-center gap-2">
+                          <Building2 className="w-4 h-4" />
+                          {item.company.name}
+                        </p>
+
+                        <div className="mt-auto pt-6 border-t border-slate-100 flex items-center justify-between">
+                          <div className="flex items-center gap-3">
+                            <div className="flex -space-x-2">
+                              {[1,2,3].map(i => (
+                                <div key={i} className="w-7 h-7 rounded-full bg-slate-100 border-2 border-white flex items-center justify-center">
+                                  <Clock className="w-3 h-3 text-slate-400" />
+                                </div>
+                              ))}
+                            </div>
+                            <span className="text-[11px] font-bold text-slate-400">8 Documentos</span>
+                          </div>
+                          
+                          <div className="w-8 h-8 rounded-full bg-slate-50 flex items-center justify-center group-hover:bg-[#003366] group-hover:text-white transition-all transform group-hover:translate-x-1">
+                            <ChevronRight className="w-4 h-4" />
+                          </div>
+                        </div>
+                      </div>
+                    </Link>
+                  </motion.div>
+                ))}
+              </AnimatePresence>
+            </div>
+          ) : (
+            <div className="bg-white rounded-[2rem] border border-slate-200 shadow-sm overflow-hidden">
+               <table className="w-full text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200">
+                    <tr>
+                      <th className="px-8 py-5 text-[11px] font-black uppercase tracking-widest text-slate-400">Estudiante</th>
+                      <th className="px-8 py-5 text-[11px] font-black uppercase tracking-widest text-slate-400">Empresa</th>
+                      <th className="px-8 py-5 text-[11px] font-black uppercase tracking-widest text-slate-400">Estado</th>
+                      <th className="px-8 py-5 text-[11px] font-black uppercase tracking-widest text-slate-400">Inicio</th>
+                      <th className="px-8 py-5 text-right text-[11px] font-black uppercase tracking-widest text-slate-400">Acción</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredInternships.map((item) => (
+                      <tr key={item.id} className="hover:bg-slate-50/50 transition-colors group">
+                        <td className="px-8 py-6">
+                          <div className="flex items-center gap-4">
+                            <div className="w-10 h-10 bg-[#003366]/5 rounded-xl flex items-center justify-center">
+                              <GraduationCap className="text-[#003366] w-5 h-5" />
+                            </div>
+                            <span className="font-bold text-[#003366]">{item.student.fullName}</span>
+                          </div>
+                        </td>
+                        <td className="px-8 py-6">
+                           <div className="flex items-center gap-2 text-slate-600 font-medium">
+                              <Building2 className="w-4 h-4 text-slate-400" />
+                              {item.company.name}
+                           </div>
+                        </td>
+                        <td className="px-8 py-6">
+                           <span className={cn(
+                             "px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider",
+                             item.status === 'Activo' ? "bg-emerald-100 text-emerald-700" : "bg-orange-100 text-orange-700"
+                           )}>
+                             {item.status}
+                           </span>
+                        </td>
+                        <td className="px-8 py-6">
+                           <div className="flex items-center gap-2 text-slate-500 font-medium text-sm">
+                              <Calendar className="w-4 h-4 text-slate-400" />
+                              {new Date(item.startDate).toLocaleDateString()}
+                           </div>
+                        </td>
+                        <td className="px-8 py-6 text-right">
+                           <Link 
+                            href={`/dashboard/documentos/${item.id}`}
+                            className="inline-flex items-center gap-2 px-4 py-2 bg-[#003366] text-white rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-[#003366]/90 transition-all active:scale-95"
+                           >
+                             Gestionar
+                             <ChevronRight className="w-3 h-3" />
+                           </Link>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+               </table>
+            </div>
+          )
+        ) : (
+          <div className="bg-white rounded-[2rem] border border-dashed border-slate-300 p-20 text-center">
+            <div className="w-20 h-20 bg-slate-50 rounded-3xl flex items-center justify-center mx-auto mb-6">
+              <Search className="w-10 h-10 text-slate-300" />
+            </div>
+            <h3 className="text-xl font-bold text-slate-800 mb-2">No se encontraron expedientes</h3>
+            <p className="text-slate-500 max-w-sm mx-auto">Prueba ajustando tus filtros o términos de búsqueda para encontrar lo que necesitas.</p>
+          </div>
+        )}
+      </div>
+      <TwoFactorModal 
+        isOpen={is2faModalOpen}
+        onClose={() => {
+            setIs2faModalOpen(false);
+            setPendingUpload(null);
+            setPendingAction(null);
+        }}
+        onConfirm={pendingUpload ? confirmUploadWith2fa : handle2faConfirmAction}
+        title={pendingUpload ? "Confirmar Carga de Documento" : "Verificación de Seguridad"}
+        description={pendingUpload 
+          ? "Esta es una operación crítica. Ingresa tu código 2FA para autorizar la subida del archivo." 
+          : "Ingrese su código 2FA para autorizar esta operación crítica."
+        }
+      />
+      <DoubleConfirmationModal 
+        isOpen={isConfirmModalOpen}
+        onClose={() => {
+            setIsConfirmModalOpen(false);
+            setDeletingId(null);
+        }}
+        onConfirm={confirmDeleteFile}
+        title="¿Está seguro del procedimiento?"
+        description="Esta acción eliminará el archivo subido actualmente. Deberá subir un nuevo archivo antes de la fecha límite para evitar sanciones."
+      />
+    </div>
+  );
+}

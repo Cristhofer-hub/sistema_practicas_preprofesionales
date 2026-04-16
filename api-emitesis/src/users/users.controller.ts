@@ -1,0 +1,78 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import { UsersService } from './users.service';
+import { CreateUserDto } from './dto/create-user.dto';
+import { UpdateUserDto } from './dto/update-user.dto';
+import { JwtAuthGuard } from '../auth/strategies/jwt-auth.guard';
+import { RolesGuard } from '../auth/strategies/roles.guard';
+import { TwoFactorGuard } from '../auth/strategies/two-factor.guard';
+import { Roles } from '../auth/strategies/roles.decorator';
+import { Role } from '@prisma/client';
+import { ApiTags } from '@nestjs/swagger';
+
+@ApiTags('Users')
+@Controller('users')
+@UseGuards(JwtAuthGuard, RolesGuard)
+export class UsersController {
+  constructor(private readonly usersService: UsersService) {}
+
+  @Post()
+  @Roles(Role.ADMIN)
+  create(@Body() createUserDto: CreateUserDto, @Req() req: { user: { userId: string } }) {
+    const currentUserId = req.user.userId;
+    return this.usersService.create(createUserDto);
+  }
+
+  @Get()
+  @Roles(Role.ADMIN, Role.COORDINADOR)
+  findAll() {
+    return this.usersService.findAll();
+  }
+
+  @Get('me')
+  @Roles(
+    Role.ADMIN,
+    Role.COORDINADOR,
+    Role.TUTOR,
+    Role.TUTOR_EMPRESARIAL,
+    Role.ESTUDIANTE,
+    Role.EMPRESA,
+  )
+  findMe(@Req() req: { user: { userId: string } }) {
+    return this.usersService.findProfile(req.user.userId);
+  }
+
+  @Get(':id')
+  @Roles(Role.ADMIN)
+  findOne(@Param('id') id: string) {
+    return this.usersService.findOne(id);
+  }
+
+  @Patch(':id')
+  @Roles(Role.ADMIN)
+  update(
+    @Param('id') id: string,
+    @Body() updateUserDto: UpdateUserDto,
+    @Req() req: { user: { userId: string } },
+  ) {
+    const currentUserId = req.user.userId;
+    return this.usersService.update(id, updateUserDto, currentUserId);
+  }
+
+  @Delete(':id')
+  @Roles(Role.ADMIN)
+  @UseGuards(TwoFactorGuard)
+  remove(@Param('id') id: string, @Req() req: { user: { userId: string } }) {
+    const currentUserId = req.user.userId;
+    return this.usersService.remove(id, currentUserId);
+  }
+}
